@@ -73,6 +73,7 @@ function getRectangleDimensionsFromPolygon(coordinates: number[]) {
   }
 
   return {
+    offset: { x: (xs[0] + xs[1]) / 2, y: (ys[0] + ys[1]) / 2 },
     width: Math.abs(xs[1] - xs[0]) / 1000,
     height: Math.abs(ys[1] - ys[0]) / 1000,
   }
@@ -249,9 +250,11 @@ export function convertPadstacksToSmtPads(
 
         let width: number
         let height: number
+        let rectOffset = { x: 0, y: 0 }
 
         if (rectShape) {
           const [x1, y1, x2, y2] = rectShape.coordinates
+          rectOffset = { x: (x1 + x2) / 2, y: (y1 + y2) / 2 }
           width = Math.abs(x2 - x1) / 1000
           height = Math.abs(y2 - y1) / 1000
         } else if (polygonShape) {
@@ -309,6 +312,16 @@ export function convertPadstacksToSmtPads(
             layer,
           }
         } else if (rectShape || pathShape || shouldImportPolygonAsRect) {
+          // DSN pad geometry is local to the pin. Offset copper can be
+          // mirrored and rotated without moving the electrical port.
+          const offset = transformDsnLocalOffsetToBoardOffset(
+            rectangleDimensionsFromPolygon?.offset ?? rectOffset,
+            place,
+          )
+          const center = {
+            x: circuitX + offset.x / 1000,
+            y: circuitY + offset.y / 1000,
+          }
           const baseWidth = rectangleDimensionsFromPolygon?.width ?? width
           const baseHeight = rectangleDimensionsFromPolygon?.height ?? height
 
@@ -318,8 +331,7 @@ export function convertPadstacksToSmtPads(
               pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
               ...commonIds,
               shape: "rect",
-              x: circuitX,
-              y: circuitY,
+              ...center,
               width: isQuarterTurn ? baseHeight : baseWidth,
               height: isQuarterTurn ? baseWidth : baseHeight,
               layer,
@@ -330,8 +342,7 @@ export function convertPadstacksToSmtPads(
               pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
               ...commonIds,
               shape: "rotated_rect",
-              x: circuitX,
-              y: circuitY,
+              ...center,
               width: baseWidth,
               height: baseHeight,
               ccw_rotation: normalizedRotation,

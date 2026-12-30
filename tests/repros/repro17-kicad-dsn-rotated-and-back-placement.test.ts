@@ -244,3 +244,58 @@ test("non-orthogonal placement rotation emits rotated_rect and transforms asymme
     expect(u2Pad.height).toBeCloseTo(1.2, 4)
   }
 })
+
+test("placement transforms offset rectangular copper without moving its pin", () => {
+  const elements = parseDsnToCircuitJson(`(pcb "offset-pads.dsn"
+    (resolution um 10)
+    (unit um)
+    (structure
+      (layer F.Cu (type signal) (property (index 0)))
+      (layer B.Cu (type signal) (property (index 1)))
+      (boundary (path pcb 0 0 0 20000 0 20000 20000 0 20000 0 0))
+    )
+    (placement (component OffsetPads
+      (place J1 10000 10000 back 90)
+      (place J2 5000 5000 front 45)))
+    (library
+      (image OffsetPads
+        (pin RectPad 1 1000 2000)
+        (pin PolygonPad 2 -1000 2000))
+      (padstack RectPad
+        (shape (rect F.Cu -200 -100 800 500)))
+      (padstack PolygonPad
+        (shape (polygon F.Cu 0 -200 -100 800 -100 800 500 -200 500 -200 -100)))
+    )
+    (network)
+    (wiring)
+  )`)
+  // Mirroring X then rotating 90° turns the (0.3, 0.2) mm copper
+  // offset into (-0.2, -0.3) mm. The pin itself stays on the routed net.
+  const pads = elements.filter((e) => e.type === "pcb_smtpad")
+  const ports = elements.filter((e) => e.type === "pcb_port")
+  expect(pads).toHaveLength(4)
+  for (const pad of pads) {
+    const pinX = pad.port_hints?.[0] === "1" ? 1 : -1
+    if (pad.pcb_component_id === "OffsetPads_J2") {
+      expect(pad.shape).toBe("rotated_rect")
+      if (pad.shape !== "rotated_rect") continue
+      expect(pad.x).toBeCloseTo(5 + (pinX + 0.3 - 2.2) * Math.SQRT1_2, 6)
+      expect(pad.y).toBeCloseTo(5 + (pinX + 0.3 + 2.2) * Math.SQRT1_2, 6)
+      continue
+    }
+    const pinY = 10 - pinX
+    expect(ports.find((p) => p.pcb_port_id === pad.pcb_port_id)).toMatchObject({
+      x: 8,
+      y: pinY,
+      layers: ["bottom"],
+    })
+    expect(pad).toMatchObject({
+      shape: "rect",
+      layer: "bottom",
+      width: 0.6,
+      height: 1,
+      x: 7.8,
+      y: pinY - 0.3,
+    })
+  }
+})
