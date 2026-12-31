@@ -1,6 +1,6 @@
 import type { AnyCircuitElement, PcbPlatedHole, PcbSmtPad } from "circuit-json"
 import Debug from "debug"
-import type { DsnPcb } from "lib/dsn-pcb/types"
+import type { DsnPcb, PathShape } from "lib/dsn-pcb/types"
 import { parsePadstackName } from "lib/utils/get-padstack-name"
 import {
   isApproximatelyEqualAngle,
@@ -81,6 +81,50 @@ function getRectangleDimensionsFromPolygon(coordinates: number[]) {
 
 function isApproximatelyEqual(a: number, b: number) {
   return Math.abs(a - b) < 1e-6
+}
+
+// A two-point path is a round-ended stroke. Transform its endpoints so a
+// mirrored diagonal changes direction as well as moving its midpoint.
+function getStraightPadGeometry(
+  path: PathShape,
+  pin: { x: number; y: number },
+  place: { side?: string; rotation?: number },
+) {
+  const [x1, y1, x2, y2] = path.coordinates
+  const a = transformDsnLocalOffsetToBoardOffset({ x: x1, y: y1 }, place)
+  const b = transformDsnLocalOffsetToBoardOffset({ x: x2, y: y2 }, place)
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const stroke = path.width / 1000
+  const center = {
+    x: pin.x + (a.x + b.x) / 2000,
+    y: pin.y + (a.y + b.y) / 2000,
+  }
+  const radius = stroke / 2
+  const length = Math.hypot(dx, dy) / 1000
+  if (length === 0) return { ...center, shape: "circle" as const, radius }
+
+  if (isApproximatelyEqual(dx, 0) || isApproximatelyEqual(dy, 0)) {
+    const horizontal = Math.abs(dx) > Math.abs(dy)
+    return {
+      ...center,
+      shape: "pill" as const,
+      radius,
+      width: horizontal ? length + stroke : stroke,
+      height: horizontal ? stroke : length + stroke,
+    }
+  }
+
+  // A fully rounded rectangle also renders in viewers without rotated_pill.
+  return {
+    ...center,
+    shape: "rotated_rect" as const,
+    corner_radius: radius,
+    width: length + stroke,
+    height: stroke,
+    ccw_rotation:
+      normalizeRotationDeg((Math.atan2(dy, dx) * 180) / Math.PI) % 180,
+  }
 }
 
 export function convertPadstacksToSmtPads(
@@ -248,6 +292,8 @@ export function convertPadstacksToSmtPads(
           pathShape,
         })
 
+        const pcbSmtPadId = `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`
+        const layer = resolvePadstackLayerForSide(padstack, side)
         let width: number
         let height: number
         let rectOffset = { x: 0, y: 0 }
@@ -274,6 +320,21 @@ export function convertPadstacksToSmtPads(
           width = Math.abs(maxX - minX) / 1000
           height = Math.abs(maxY - minY) / 1000
         } else if (pathShape) {
+          if (pathShape.coordinates.length === 4) {
+            elements.push({
+              type: "pcb_smtpad",
+              pcb_smtpad_id: pcbSmtPadId,
+              ...commonIds,
+              layer,
+              ...getStraightPadGeometry(
+                pathShape,
+                { x: circuitX, y: circuitY },
+                place,
+              ),
+            })
+            return
+          }
+
           const [x1, y1, x2, y2] = pathShape.coordinates
           width = pathShape.width / 1000
           height = Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2) / 1000
@@ -293,12 +354,10 @@ export function convertPadstacksToSmtPads(
         const shouldImportPolygonAsRect =
           !!polygonShape && !!rectangleDimensionsFromPolygon
 
-        const layer = resolvePadstackLayerForSide(padstack, side)
-
         if (polygonShape && !shouldImportPolygonAsRect) {
           pcbPad = {
             type: "pcb_smtpad",
-            pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
+            pcb_smtpad_id: pcbSmtPadId,
             ...commonIds,
             shape: "polygon",
             points: getPolygonPoints(
@@ -328,7 +387,7 @@ export function convertPadstacksToSmtPads(
           if (isAxisAlignedRotation) {
             pcbPad = {
               type: "pcb_smtpad",
-              pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
+              pcb_smtpad_id: pcbSmtPadId,
               ...commonIds,
               shape: "rect",
               ...center,
@@ -339,7 +398,7 @@ export function convertPadstacksToSmtPads(
           } else {
             pcbPad = {
               type: "pcb_smtpad",
-              pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
+              pcb_smtpad_id: pcbSmtPadId,
               ...commonIds,
               shape: "rotated_rect",
               ...center,
@@ -352,7 +411,7 @@ export function convertPadstacksToSmtPads(
         } else {
           pcbPad = {
             type: "pcb_smtpad",
-            pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
+            pcb_smtpad_id: pcbSmtPadId,
             ...commonIds,
             shape: "circle",
             x: circuitX,

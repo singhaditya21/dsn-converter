@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import type { PcbPort, PcbSmtPad, PcbTrace, PcbVia } from "circuit-json"
+import { convertCircuitJsonToPcbSvg } from "circuit-to-svg"
 import { parseDsnToCircuitJson } from "lib"
 
 const kicadRotatedAndBackDsn = `(pcb "/tmp/kicad-rotated-back.dsn"
@@ -298,4 +299,79 @@ test("placement transforms offset rectangular copper without moving its pin", ()
       y: pinY - 0.3,
     })
   }
+})
+
+test("single-segment pad paths retain their stroke, offset and direction", () => {
+  const elements = parseDsnToCircuitJson(`(pcb "offset-path.dsn"
+    (resolution um 10)
+    (unit um)
+    (structure
+      (layer F.Cu (type signal) (property (index 0)))
+      (layer B.Cu (type signal) (property (index 1)))
+      (boundary (path pcb 0 0 0 20000 0 20000 20000 0 20000 0 0))
+    )
+    (placement (component Contact
+      (place J1 10000 10000 back 0)
+      (place J2 5000 5000 front 45)))
+    (library
+      (image Contact (pin PathPad 1 1000 2000) (pin Dot 2 -1000 0))
+      (padstack Dot (shape (path F.Cu 600 200 100 200 100)))
+      (padstack PathPad (shape (path F.Cu 400 -100 -200 700 600))))
+    (network)
+    (wiring)
+  )`)
+  const pads = elements.filter((e) => e.type === "pcb_smtpad")
+  expect(pads).toHaveLength(4)
+  const back = pads.find(
+    (p) => p.pcb_component_id === "Contact_J1" && p.port_hints?.[0] === "1",
+  )
+  const front = pads.find(
+    (p) => p.pcb_component_id === "Contact_J2" && p.port_hints?.[0] === "1",
+  )
+  const length = Math.hypot(0.8, 0.8) + 0.4
+  expect(back).toMatchObject({
+    layer: "bottom",
+    shape: "rotated_rect",
+    x: 8.7,
+    y: 12.2,
+    ccw_rotation: 135,
+    corner_radius: 0.2,
+    height: 0.4,
+  })
+  if (back?.shape !== "rotated_rect") throw new Error("missing back pad")
+  expect(back.width).toBeCloseTo(length, 6)
+  expect(
+    elements.find(
+      (e) => e.type === "pcb_port" && e.pcb_port_id === back.pcb_port_id,
+    ),
+  ).toMatchObject({
+    x: 9,
+    y: 12,
+    layers: ["bottom"],
+  })
+  expect(front).toMatchObject({
+    layer: "top",
+    shape: "pill",
+    width: 0.4,
+    radius: 0.2,
+  })
+  if (front?.shape !== "pill") throw new Error("missing front pad")
+  expect(front.height).toBeCloseTo(length, 6)
+  expect(front.x).toBeCloseTo(5 + (1.3 - 2.2) * Math.SQRT1_2, 6)
+  expect(front.y).toBeCloseTo(5 + (1.3 + 2.2) * Math.SQRT1_2, 6)
+  // A path with coincident endpoints is a disk, even when offset from the pin.
+  expect(
+    pads.find(
+      (p) => p.pcb_component_id === "Contact_J1" && p.port_hints?.[0] === "2",
+    ),
+  ).toMatchObject({
+    shape: "circle",
+    x: 10.8,
+    y: 10.1,
+    radius: 0.3,
+    layer: "bottom",
+  })
+
+  const svg = convertCircuitJsonToPcbSvg(elements)
+  expect(svg.match(/class="pcb-pad"/g)).toHaveLength(4)
 })
